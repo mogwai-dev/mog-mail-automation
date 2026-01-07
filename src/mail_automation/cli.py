@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import sys
 import tomllib
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,7 @@ def load_config(path: Path, *, encoding: str = "utf-8") -> dict[str, Any]:
         raise ConfigError(f"Config file not found: {path}")
     raw_text = path.read_text(encoding=encoding)
 
-    env = Environment(undefined=StrictUndefined, autoescape=False, keep_trailing_newline=True)
+    env = build_env()
 
     try:
         base_data = tomllib.loads(raw_text)
@@ -81,6 +82,17 @@ def render_vars(raw_vars: dict[str, Any], env: Environment) -> dict[str, Any]:
     if not isinstance(rendered, dict):
         raise ConfigError("[vars] must remain a table after rendering")
     return rendered
+
+
+def build_env() -> Environment:
+    env = Environment(undefined=StrictUndefined, autoescape=False, keep_trailing_newline=True)
+    env.filters["today"] = filter_today
+    return env
+
+
+def filter_today(_value: Any = "", fmt: str = "%Y-%m-%d") -> str:
+    """Return today's date formatted with strftime."""
+    return date.today().strftime(fmt)
 
 
 def to_semicolon_list(values: list[str] | None) -> str:

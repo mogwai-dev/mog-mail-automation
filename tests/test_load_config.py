@@ -1,4 +1,5 @@
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -99,3 +100,15 @@ def test_print_batch_option_outputs_template(capsys: pytest.CaptureFixture[str])
     assert exit_code == 0
     assert "mog-mail-automation" in captured.out
     assert BATCH_TEMPLATE.strip() == captured.out.strip()
+
+
+def test_today_filter_renders_current_date(tmp_path: Path) -> None:
+    today = date.today().strftime("%Y-%m-%d")
+    content = (
+        "\n"
+        "[mail]\n"
+        "subject = \"{{ '' | today }}\"\n"
+    )
+    path = write_config(tmp_path, content)
+    mail = load_config(path)
+    assert mail["subject"] == today

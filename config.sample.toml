@@ -10,7 +10,7 @@ to = ["{{ receiver }}"]
 # cc = ["cc@example.com"]
 # bcc = ["bcc@example.com"]
 
-subject = "{{ report_month }} レポート共有"
+subject = "{{ report_month }} レポート共有 {{ '' | today('%Y/%m/%d') }}"
 body = """
 {{ user }} さん
 
