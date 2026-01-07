@@ -1,0 +1,23 @@
+[vars]
+user = "山田太郎"
+receiver = "user@example.com"
+report_month = "2026-01"
+report_path = "./reports/summary.xlsx"
+
+[mail]
+# 宛先は複数可（Jinja2 でテンプレート展開されます）
+to = ["{{ receiver }}"]
+# cc = ["cc@example.com"]
+# bcc = ["bcc@example.com"]
+
+subject = "{{ report_month }} レポート共有"
+body = """
+{{ user }} さん
+
+{{ report_month }} のレポートを共有します。
+"""
+
+# 添付ファイルの絶対パスまたは相対パス
+# attachments = [
+#   "{{ report_path }}"
+# ]

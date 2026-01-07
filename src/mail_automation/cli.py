@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import argparse
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from jinja2 import Environment, StrictUndefined, TemplateError
+import win32com.client  # type: ignore[import-untyped]
+
+
+BATCH_TEMPLATE = """@echo off
+setlocal
+
+if "%~1"=="" (
+    echo Drop a TOML file onto this .bat
+    pause
+    exit /b 1
+)
+
+set "CONFIG=%~1"
+
+mog-mail-automation "%CONFIG%"
+"""
+
+
+class ConfigError(Exception):
+    """Raised when the TOML configuration is invalid."""
+
+
+def load_config(path: Path, *, encoding: str = "utf-8") -> dict[str, Any]:
+    if not path.is_file():
+        raise ConfigError(f"Config file not found: {path}")
+    raw_text = path.read_text(encoding=encoding)
+
+    env = Environment(undefined=StrictUndefined, autoescape=False, keep_trailing_newline=True)
+
+    try:
+        base_data = tomllib.loads(raw_text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"TOML parse error before templating: {exc}") from exc
+
+    vars_section = base_data.get("vars", {}) or {}
+    if not isinstance(vars_section, dict):
+        raise ConfigError("[vars] must be a table when present")
+
+    try:
+        rendered_vars = render_vars(vars_section, env)
+        rendered_text = render_template(raw_text, rendered_vars, env)
+    except TemplateError as exc:
+        raise ConfigError(f"Template rendering failed: {exc}") from exc
+
+    try:
+        data = tomllib.loads(rendered_text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"TOML parse error after templating: {exc}") from exc
+
+    if "mail" not in data or not isinstance(data["mail"], dict):
+        raise ConfigError("[mail] table is required in the TOML file")
+    return data["mail"]
+
+
+def render_template(raw_text: str, context: dict[str, Any], env: Environment) -> str:
+    template = env.from_string(raw_text)
+    return template.render(**context)
+
+
+def render_vars(raw_vars: dict[str, Any], env: Environment) -> dict[str, Any]:
+    def _render(value: Any, context: dict[str, Any]) -> Any:
+        if isinstance(value, str):
+            return env.from_string(value).render(**context)
+        if isinstance(value, list):
+            return [_render(v, context) for v in value]
+        if isinstance(value, dict):
+            return {k: _render(v, context) for k, v in value.items()}
+        return value
+
+    # Render using raw_vars as the context to allow vars referencing vars
+    rendered = _render(raw_vars, raw_vars)
+    if not isinstance(rendered, dict):
+        raise ConfigError("[vars] must remain a table after rendering")
+    return rendered
+
+
+def to_semicolon_list(values: list[str] | None) -> str:
+    if not values:
+        return ""
+    return ";".join(v for v in values if v)
+
+
+def add_attachments(mail_item: Any, attachments: list[str] | None) -> None:
+    if not attachments:
+        return
+    for raw_path in attachments:
+        path = Path(raw_path).expanduser()
+        if not path.is_file():
+            raise ConfigError(f"Attachment not found: {path}")
+        mail_item.Attachments.Add(str(path))
+
+
+def build_mail(mail_cfg: dict[str, Any]) -> None:
+    outlook = win32com.client.Dispatch("Outlook.Application")
+    mail_item = outlook.CreateItem(0)
+
+    mail_item.To = to_semicolon_list(mail_cfg.get("to"))
+    mail_item.CC = to_semicolon_list(mail_cfg.get("cc"))
+    mail_item.BCC = to_semicolon_list(mail_cfg.get("bcc"))
+    mail_item.Subject = mail_cfg.get("subject", "")
+    mail_item.Body = mail_cfg.get("body", "")
+    add_attachments(mail_item, mail_cfg.get("attachments"))
+
+    mail_item.Display(True)
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Open Outlook mail pre-filled from TOML")
+    parser.add_argument(
+        "config",
+        type=Path,
+        nargs="?",
+        default=Path("config.toml"),
+        help="Path to the TOML file (default: ./config.toml)",
+    )
+    parser.add_argument(
+        "--encoding",
+        choices=["utf-8", "shift_jis"],
+        default="utf-8",
+        help="TOML file encoding (default: utf-8)",
+    )
+    parser.add_argument(
+        "--print-batch",
+        action="store_true",
+        help="Print a drag-and-drop batch file template and exit",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv or sys.argv[1:])
+    if args.print_batch:
+        print(BATCH_TEMPLATE.strip())
+        return 0
+    try:
+        mail_cfg = load_config(args.config, encoding=args.encoding)
+        build_mail(mail_cfg)
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # pragma: no cover - surface COM errors
+        print(f"Failed to open mail: {exc}", file=sys.stderr)
+        return 2
+    return 0
