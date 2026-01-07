@@ -125,6 +125,73 @@ def build_mail(mail_cfg: dict[str, Any]) -> None:
     mail_item.Display(True)
 
 
+def extract_mail_from_msg(msg_path: Path) -> dict[str, Any]:
+    """Extract mail information from an Outlook .msg file."""
+    if not msg_path.is_file():
+        raise ConfigError(f"MSG file not found: {msg_path}")
+
+    try:
+        outlook = win32com.client.Dispatch("Outlook.Application")
+        namespace = outlook.GetNamespace("MAPI")
+        msg_item = namespace.OpenSharedItem(str(msg_path.resolve()))
+    except Exception as exc:
+        raise ConfigError(f"Failed to open MSG file: {exc}") from exc
+
+    mail_cfg: dict[str, Any] = {}
+
+    # Extract recipients
+    if msg_item.To:
+        mail_cfg["to"] = [msg_item.To]
+    if msg_item.CC:
+        mail_cfg["cc"] = [msg_item.CC]
+    if msg_item.BCC:
+        mail_cfg["bcc"] = [msg_item.BCC]
+
+    # Extract subject and body
+    mail_cfg["subject"] = msg_item.Subject or ""
+    mail_cfg["body"] = msg_item.Body or ""
+
+    # Extract attachments
+    attachments: list[str] = []
+    if msg_item.Attachments.Count > 0:
+        for attachment in msg_item.Attachments:
+            # Get the file name, not the full path
+            attachments.append(attachment.FileName)
+    if attachments:
+        mail_cfg["attachments"] = attachments
+
+    return mail_cfg
+
+
+def mail_cfg_to_toml(mail_cfg: dict[str, Any]) -> str:
+    """Convert mail configuration to TOML format."""
+    lines = ['[vars]', '']
+    lines.append('[mail]')
+
+    # Helper to format list values
+    def format_value(key: str, value: Any) -> str:
+        if isinstance(value, list):
+            # Format as TOML array
+            items = ', '.join(f'"{item}"' for item in value)
+            return f'{key} = [{items}]'
+        elif isinstance(value, str):
+            # Escape double quotes in the string
+            escaped = value.replace('\\', '\\\\').replace('"', '\\"')
+            # If string is multiline, use triple quotes
+            if '\n' in value:
+                escaped = value.replace('\\', '\\\\').replace('"""', '\\"""')
+                return f'{key} = """\n{escaped}\n"""'
+            return f'{key} = "{escaped}"'
+        return ""
+
+    # Write mail config in a specific order
+    for key in ["to", "cc", "bcc", "subject", "body", "attachments"]:
+        if key in mail_cfg:
+            lines.append(format_value(key, mail_cfg[key]))
+
+    return '\n'.join(lines) + '\n'
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Open Outlook mail pre-filled from TOML")
     parser.add_argument(
@@ -145,6 +212,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Print a drag-and-drop batch file template and exit",
     )
+    parser.add_argument(
+        "--extract-from-msg",
+        type=Path,
+        metavar="MSG_FILE",
+        help="Extract mail configuration from an Outlook .msg file and print as TOML",
+    )
     return parser.parse_args(argv)
 
 
@@ -153,6 +226,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.print_batch:
         print(BATCH_TEMPLATE.strip())
         return 0
+    if args.extract_from_msg:
+        try:
+            mail_cfg = extract_mail_from_msg(args.extract_from_msg)
+            toml_output = mail_cfg_to_toml(mail_cfg)
+            print(toml_output, end="")
+            return 0
+        except ConfigError as exc:
+            print(f"Configuration error: {exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:  # pragma: no cover - surface COM errors
+            print(f"Failed to extract from MSG file: {exc}", file=sys.stderr)
+            return 2
     try:
         mail_cfg = load_config(args.config, encoding=args.encoding)
         build_mail(mail_cfg)
